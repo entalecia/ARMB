@@ -1,31 +1,27 @@
 #include <ModbusMaster.h>
 
-// SN-3003-PH-N01-202T integrated pH transmitter: live monitor + two-point calibration.
-// Sensor supply must be 7-30 V DC (manual). RS485: RO -> GPIO16, RE+DE -> GPIO17, DI -> GPIO5.
-//
-// Calibration, from the Serial Monitor (115200 baud, newline line ending):
-//   1. Probe in the pH 4.01 buffer, wait for "steady", send:  cal4
-//   2. Rinse, probe in the pH 9.18 buffer, wait for "steady", send:  cal9
-// The result is stored inside the sensor, so every other sketch benefits from it.
+// The sensor needs 7-30 V.
+// To calibrate, wait for "steady" and send cal4 in pH 4.01, then cal9 in pH 9.18.
+// The calibration is saved in the sensor.
 #define RX2_PIN       16
 #define MAX485_DE_RE  17
 #define TX2_PIN       5
 #define PH_ID         2
 #define PH_BAUD       4800
 
-#define REG_LIVE      0x0000  // pH x100, temperature x10, raw electrode signal (raw is undocumented)
-#define REG_CALIBRATE 0x0120  // write {point 1|2, buffer pH x100} together with function 0x10
+#define REG_LIVE      0x0000  // pH x100, temperature x10, raw signal
+#define REG_CALIBRATE 0x0120  // point (1 or 2), then buffer pH x100
 
-// Raw signal scale, from the sensor's own stored voltage calibration (+100 mV = 2174, -100 mV = 1926).
+// Converts the raw signal to mV
 const float RAW_ZERO      = 2050.0f;
 const float RAW_PER_MV    = 1.24f;
-// Factory calibration expects about +127 mV at pH 4.01 and -89 mV at pH 9.18.
-// Calibration is refused far from that: it would only hide a faulty electrode.
+// A good probe gives about +127 mV in pH 4.01 and -89 mV in pH 9.18.
+// Weaker than these limits means a bad probe, so don't calibrate.
 const float MIN_MV_PH4    = 80.0f;
 const float MAX_MV_PH9    = -50.0f;
 
-const int   WINDOW        = 30;    // readings (about 30 s) used to judge "steady"
-const float STEADY_MV     = 3.0f;  // max spread across the window
+const int   WINDOW        = 30;    // readings, about 30 s
+const float STEADY_MV     = 3.0f;  // most it can move and still be steady
 
 ModbusMaster node;
 float history[WINDOW];

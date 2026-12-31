@@ -11,7 +11,7 @@ void setup() {
   pinMode(MAX485_DE_RE, OUTPUT);
   digitalWrite(MAX485_DE_RE, 0);
 
-  // 4800 baud, 8N1 on GPIO 16 (RX) and GPIO 5 (TX)
+  // Set the baud and ID to match the sensor
   Serial2.begin(4800, SERIAL_8N1, 16, 5);
 
   node.begin(1, Serial2);

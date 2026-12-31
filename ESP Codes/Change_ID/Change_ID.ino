@@ -1,5 +1,7 @@
 #include <ModbusMaster.h>
 
+// Changes the TDS sensor's ID. Connect only that sensor.
+
 #define MAX485_DE_RE 17
 #define RX2_PIN      16
 #define TX2_PIN      5
@@ -36,12 +38,11 @@ bool verifyNewID() {
 bool tryWriteID(uint16_t reg) {
   Serial.printf("\nTesting register 0x%04X...\n", reg);
 
-  // 1. Try Function 0x06 (Write Single Register)
   uint8_t res = node.writeSingleRegister(reg, NEW_ID);
   Serial.printf("  Func 0x06 result: 0x%02X\n", res);
   if (verifyNewID()) return true;
 
-  // 2. Try Function 0x10 (Write Multiple Registers - 1 register)
+  // Some sensors only accept this type of write
   node.setTransmitBuffer(0, NEW_ID);
   res = node.writeMultipleRegisters(reg, 1);
   Serial.printf("  Func 0x10 result: 0x%02X\n", res);

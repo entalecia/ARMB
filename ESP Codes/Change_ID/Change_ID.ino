@@ -1,8 +1,8 @@
 #include <ModbusMaster.h>
 
-#define MAX485_DE_RE 4
+#define MAX485_DE_RE 17
 #define RX2_PIN      16
-#define TX2_PIN      17
+#define TX2_PIN      5
 
 #define CURRENT_ID   1
 #define NEW_ID       4

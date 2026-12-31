@@ -1,11 +1,11 @@
 #include <ModbusMaster.h>
 
 // S6A optical DO sensor: Modbus RTU, ID 3 (changed from 1 by writing holding reg 0x000A with function 0x10), 9600 8N1, function 0x03 (0x04 is not supported).
-// Wiring: RO->GPIO16 (via 10k/20k divider), DI->GPIO17, DE+RE->GPIO4, common GND.
+// Wiring: RO->GPIO16 (via 10k/20k divider), DI->GPIO5, DE+RE->GPIO17, common GND.
 // RS485 A/B must be wired so the sensor answers (they were swapped vs. the first attempt).
-#define MAX485_DE_RE 4
+#define MAX485_DE_RE 17
 #define RX2_PIN      16
-#define TX2_PIN      17
+#define TX2_PIN      5
 #define SENSOR_ID    3
 #define SENSOR_BAUD  9600
 

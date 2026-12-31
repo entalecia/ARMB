@@ -1,6 +1,6 @@
 #include <ModbusMaster.h>
 
-#define MAX485_DE_RE 4 
+#define MAX485_DE_RE 17
 ModbusMaster node;
 
 void preTransmission()  { digitalWrite(MAX485_DE_RE, 1); }
@@ -11,8 +11,8 @@ void setup() {
   pinMode(MAX485_DE_RE, OUTPUT);
   digitalWrite(MAX485_DE_RE, 0);
 
-  // 4800 baud, 8N1 on GPIO 16 (RX) and GPIO 17 (TX)
-  Serial2.begin(4800, SERIAL_8N1, 16, 17);
+  // 4800 baud, 8N1 on GPIO 16 (RX) and GPIO 5 (TX)
+  Serial2.begin(4800, SERIAL_8N1, 16, 5);
 
   node.begin(4, Serial2);  // Slave ID 4 (set via holding reg 0x07D0)
   node.preTransmission(preTransmission);

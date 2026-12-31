@@ -1,6 +1,6 @@
 #include <ModbusMaster.h>
 
-#define MAX485_DE_RE 4 
+#define MAX485_DE_RE 17
 ModbusMaster node;
 
 void preTransmission() { digitalWrite(MAX485_DE_RE, 1); }
@@ -12,7 +12,7 @@ void setup() {
   digitalWrite(MAX485_DE_RE, 0); 
   
   // Try 4800 baud
-  Serial2.begin(4800, SERIAL_8N1, 16, 17);
+  Serial2.begin(4800, SERIAL_8N1, 16, 5);
   node.preTransmission(preTransmission);
   node.postTransmission(postTransmission);
   

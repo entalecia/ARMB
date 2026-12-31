@@ -1,116 +1,109 @@
 #include <ModbusMaster.h>
 
-#define MAX485_DE_RE 4 
+// SN-3003-PH-N01-202T integrated pH transmitter: live monitor + two-point calibration.
+// Sensor supply must be 7-30 V DC (manual). RS485: RO -> GPIO16, RE+DE -> GPIO17, DI -> GPIO5.
+//
+// Calibration, from the Serial Monitor (115200 baud, newline line ending):
+//   1. Probe in the pH 4.01 buffer, wait for "steady", send:  cal4
+//   2. Rinse, probe in the pH 9.18 buffer, wait for "steady", send:  cal9
+// The result is stored inside the sensor, so every other sketch benefits from it.
+#define RX2_PIN       16
+#define MAX485_DE_RE  17
+#define TX2_PIN       5
+#define PH_ID         2
+#define PH_BAUD       4800
+
+#define REG_LIVE      0x0000  // pH x100, temperature x10, raw electrode signal (raw is undocumented)
+#define REG_CALIBRATE 0x0120  // write {point 1|2, buffer pH x100} together with function 0x10
+
+// Raw signal scale, from the sensor's own stored voltage calibration (+100 mV = 2174, -100 mV = 1926).
+const float RAW_ZERO      = 2050.0f;
+const float RAW_PER_MV    = 1.24f;
+// Factory calibration expects about +127 mV at pH 4.01 and -89 mV at pH 9.18.
+// Calibration is refused far from that: it would only hide a faulty electrode.
+const float MIN_MV_PH4    = 80.0f;
+const float MAX_MV_PH9    = -50.0f;
+
+const int   WINDOW        = 30;    // readings (about 30 s) used to judge "steady"
+const float STEADY_MV     = 3.0f;  // max spread across the window
+
 ModbusMaster node;
+float history[WINDOW];
+int   samples = 0;
 
 void preTransmission()  { digitalWrite(MAX485_DE_RE, 1); }
 void postTransmission() { digitalWrite(MAX485_DE_RE, 0); }
 
+bool isSteady() {
+  if (samples < WINDOW) return false;
+  float lo = history[0], hi = history[0];
+  for (int i = 1; i < WINDOW; i++) {
+    lo = min(lo, history[i]);
+    hi = max(hi, history[i]);
+  }
+  return hi - lo <= STEADY_MV;
+}
+
+void calibrate(uint16_t point, uint16_t phX100, float mv) {
+  if (!isSteady()) {
+    Serial.println(">> Not calibrated: signal is not steady yet. Wait and try again.");
+    return;
+  }
+  if ((point == 1 && mv < MIN_MV_PH4) || (point == 2 && mv > MAX_MV_PH9)) {
+    Serial.printf(">> Not calibrated: %+.0f mV is too weak for pH %.2f (need %s %+.0f mV). Check buffer and electrode.\n",
+                  mv, phX100 / 100.0f, point == 1 ? "above" : "below", point == 1 ? MIN_MV_PH4 : MAX_MV_PH9);
+    return;
+  }
+  node.setTransmitBuffer(0, point);
+  node.setTransmitBuffer(1, phX100);
+  uint8_t err = node.writeMultipleRegisters(REG_CALIBRATE, 2);
+  if (err == node.ku8MBSuccess)
+    Serial.printf(">> Point %u accepted at pH %.2f (%+.0f mV). The reading should now move to that value.\n",
+                  point, phX100 / 100.0f, mv);
+  else
+    Serial.printf(">> Calibration failed: Modbus error 0x%02X\n", err);
+}
+
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(50);
   pinMode(MAX485_DE_RE, OUTPUT);
   digitalWrite(MAX485_DE_RE, 0);
 
-  // 4800 baud, 8N1 on GPIO 16 (RX) and GPIO 17 (TX)
-  Serial2.begin(4800, SERIAL_8N1, 16, 17);
-
-  node.begin(2, Serial2);
+  Serial2.begin(PH_BAUD, SERIAL_8N1, RX2_PIN, TX2_PIN);
+  node.begin(PH_ID, Serial2);
   node.preTransmission(preTransmission);
   node.postTransmission(postTransmission);
 
-  Serial.println("--- pH & Water Temp Monitor Online ---");
+  Serial.println("--- pH monitor | commands: cal4 (in pH 4.01), cal9 (in pH 9.18) ---");
 }
-
-
-// --- Field recalibration (bypasses the sensor's own internal cal, which
-// cannot be persisted over Modbus on this unit) ---
-// The sensor's raw signal register (0x0002) was measured directly in both
-// buffers after the sensor's own electrode response was found to be
-// severely attenuated vs. its factory calibration constants:
-//   pH 4.01 buffer -> raw count ~2057
-//   pH 9.18 buffer -> raw count ~2032
-// We compute pH from this raw count ourselves using those real, measured
-// points instead of trusting register 0x0000 (which uses the sensor's
-// stale/un-rewritable factory calibration).
-const float CAL_COUNT_PH4 = 2059.0f;
-const float CAL_PH4       = 4.01f;
-const float CAL_COUNT_PH9 = 2035.0f;
-const float CAL_PH9       = 9.18f;
-
-float countToPH(float raw) {
-  return CAL_PH4 + (raw - CAL_COUNT_PH4) * (CAL_PH9 - CAL_PH4) / (CAL_COUNT_PH9 - CAL_COUNT_PH4);
-}
-
-// The electrode's live signal span is only ~25 counts between pH4 and pH9.18
-// (a healthy probe would normally span ~270+), so each +-1 count of ADC
-// jitter swings the computed pH by ~0.2 units. We smooth this out with a
-// rolling average of the raw count across several reads before converting
-// to pH, trading a few seconds of lag for a much steadier reading.
-const int SMOOTH_N = 10;
-float countHistory[SMOOTH_N];
-int countHistoryLen = 0;
-int countHistoryIdx = 0;
-
-float smoothedCount(uint16_t newCount) {
-  countHistory[countHistoryIdx] = newCount;
-  countHistoryIdx = (countHistoryIdx + 1) % SMOOTH_N;
-  if (countHistoryLen < SMOOTH_N) countHistoryLen++;
-  float sum = 0;
-  for (int i = 0; i < countHistoryLen; i++) sum += countHistory[i];
-  return sum / countHistoryLen;
-}
-
-// The reference junction is degraded enough that any small disturbance
-// (bumping the probe/cable, a passing air bubble, static, etc.) can trigger
-// a slow multi-minute "ring" in the raw count that eventually settles back
-// near its prior baseline, even though nothing about the real solution
-// changed. Because our signal span is so compressed, that ring gets
-// stretched into wild, physically-impossible pH swings. We hold off on
-// reporting a fresh value until the raw count has been quiet (not drifting)
-// for a few seconds, and we clamp the math to a sane 0-14 range so a
-// transient never prints a bogus negative/huge number.
-const int STABLE_TOLERANCE = 1;     // max count drift across the full SMOOTH_N-second window to call it "settled"
-
-float reportedPH = NAN;
-bool  everStable = false;
 
 void loop() {
-  // Read 3 registers starting from 0x0000: pH(sensor), temp, raw count
-  uint8_t result = node.readHoldingRegisters(0x0000, 3);
-
-  if (result == node.ku8MBSuccess) {
-    uint16_t rawpH          = node.getResponseBuffer(0);
-    uint16_t rawTemperature = node.getResponseBuffer(1);
-    uint16_t rawCount       = node.getResponseBuffer(2);
-
-    // Scaling:
-    // Temperature is fixed at /10.0 (247 -> 24.7 C)
-    float temperatureC   = rawTemperature / 10.0f;
-    float pHvalue_sensor = rawpH / 100.0f;             // sensor's own (unreliable) calc
-    float avgCount       = smoothedCount(rawCount);
-
-    bool settled = countHistoryLen >= SMOOTH_N &&
-                   fabs(countHistory[countHistoryIdx] - avgCount) <= STABLE_TOLERANCE;
-    // countHistory[countHistoryIdx] currently holds the OLDEST sample in the
-    // ring buffer (about to be overwritten next read) -> compares "now" vs
-    // "SMOOTH_N readings ago" to confirm the signal isn't still drifting.
-
-    if (settled) {
-      float raw = countToPH(avgCount);
-      reportedPH = raw < 0 ? 0 : (raw > 14 ? 14 : raw);  // clamp to physically possible range
-      everStable = true;
-    }
-
-    if (everStable) {
-      Serial.printf("pH: %6.2f %s (sensor raw: %5.1f, raw count: %u, avg: %6.2f) | Water Temp: %4.1f C\n",
-                    reportedPH, settled ? " " : "(settling...)", pHvalue_sensor, rawCount, avgCount, temperatureC);
-    } else {
-      Serial.printf("pH: settling... (sensor raw: %5.1f, raw count: %u, avg: %6.2f) | Water Temp: %4.1f C\n",
-                    pHvalue_sensor, rawCount, avgCount, temperatureC);
-    }
-  } else {
-    Serial.printf("Modbus Error: 0x%02X\n", result);
+  uint8_t err = node.readHoldingRegisters(REG_LIVE, 3);
+  if (err != node.ku8MBSuccess) {
+    Serial.printf("Modbus error: 0x%02X\n", err);
+    samples = 0;
+    delay(1000);
+    return;
   }
 
+  float pH   = node.getResponseBuffer(0) / 100.0f;
+  float temp = (int16_t)node.getResponseBuffer(1) / 10.0f;
+  float mv   = (node.getResponseBuffer(2) - RAW_ZERO) / RAW_PER_MV;
+
+  for (int i = WINDOW - 1; i > 0; i--) history[i] = history[i - 1];
+  history[0] = mv;
+  if (samples < WINDOW) samples++;
+
+  Serial.printf("pH: %5.2f | electrode: %+5.0f mV | %4.1f C | %s\n",
+                pH, mv, temp, isSteady() ? "steady" : "settling...");
+
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    if (cmd == "cal4")      calibrate(1, 401, mv);
+    else if (cmd == "cal9") calibrate(2, 918, mv);
+    else if (cmd.length())  Serial.println(">> Unknown command. Use cal4 or cal9.");
+  }
   delay(1000);
 }
